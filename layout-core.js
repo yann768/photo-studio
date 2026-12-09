@@ -2,7 +2,7 @@
 (function(root){
   'use strict';
   const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
-  const defaults=()=>({version:2,ratio:16/9,color:'#243832',background:'',backgroundMode:'stage',bg:{scale:1,x:.5,y:.5},rows:3,gap:.18,overlap:.28,preset:'wings',rowCustom:'',bodyHeight:.28,horizontalOverlap:.35,stagger:.6,labels:true,direction:'vertical',labelSize:17,labelColor:'#ffffff',title:'社团合照',subtitle:'留下属于我们的魔法时刻',titleY:.13,areaWidth:.88,areaTop:.28,areaBottom:.88,labelFollow:true,people:[]});
+  const defaults=()=>({version:2,ratio:16/9,color:'#243832',background:'',backgroundMode:'stage',bg:{scale:1,x:.5,y:.5},rows:3,gap:.18,overlap:.28,preset:'wings',rowCustom:'',bodyHeight:.28,horizontalOverlap:.35,stagger:.6,labels:true,direction:'auto',labelSize:17,labelColor:'#ffffff',title:'社团合照',subtitle:'留下属于我们的魔法时刻',titleY:.13,areaWidth:.88,areaTop:.28,areaBottom:.88,labelFollow:true,people:[]});
   function copy(p){return {...p,bg:{...p.bg},people:p.people.map(x=>({...x}))};}
   function bounds(a){return a.bounds||[0,0,a.width,a.height];}
   function dimensions(p,a,ratio){if(!a)return {w:0,h:0};const b=bounds(a);return {h:p.h,w:p.h*(b[2]-b[0])/Math.max(1,b[3]-b[1])/ratio};}
@@ -134,7 +134,7 @@
     if(p.background&&(!p.background.startsWith('data:image/')||p.background.length>29e6))throw Error('背景图片无效');
     if(!['stage','solid','transparent'].includes(p.backgroundMode))throw Error('背景类型无效');
     if(typeof p.rowCustom!=='string'||p.rowCustom.length>100)throw Error('每排人数格式无效');
-    if(!['line','rows','arc','wings','crowd','roomy'].includes(p.preset)||!['horizontal','vertical'].includes(p.direction))throw Error('布局参数无效');
+    if(!['line','rows','arc','wings','crowd','roomy'].includes(p.preset)||!['auto','horizontal','vertical'].includes(p.direction))throw Error('布局参数无效');
     if(![p.bodyHeight,p.horizontalOverlap,p.stagger].every(Number.isFinite)||p.bodyHeight<.025||p.bodyHeight>.8||p.horizontalOverlap<0||p.horizontalOverlap>.65||p.stagger<0||p.stagger>1)throw Error('密集合照参数无效');
     if(![p.rows,p.gap,p.overlap,p.labelSize,p.titleY,p.bg.scale,p.bg.x,p.bg.y].every(Number.isFinite)||p.labelSize<8||p.labelSize>40||p.bg.scale<1||p.bg.scale>4)throw Error('排版参数无效');
     if(!/^#[0-9a-f]{6}$/i.test(p.labelColor)||typeof p.title!=='string'||typeof p.subtitle!=='string'||p.title.length>80||p.subtitle.length>120)throw Error('文字参数无效');

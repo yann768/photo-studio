@@ -30,6 +30,52 @@ async function refresh() {
     if($('notice').textContent.startsWith('本地服务未连接'))notice('本地服务已连接，可以继续操作。');
   } catch(e){notice('本地服务未连接：'+e.message);} finally{pollBusy=false;}
 }
+async function previewUpscale(asset, button) {
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/upscale', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id: asset.id})
+    });
+    if (!response.ok) throw Error((await response.json()).error);
+    const blob = await response.blob();
+    const href = URL.createObjectURL(blob);
+    const dialog = node('dialog');
+    const preview = node('div');
+    preview.style.cssText = 'display:flex;gap:16px;align-items:start';
+    const original = await image(url(asset)).catch(() => null);
+    const enhanced = node('img');
+    enhanced.src = href;
+    const [x0,y0,x1,y1] = asset.bounds;
+    const crop = offscreen(x1-x0,y1-y0);
+    if (original) crop.getContext('2d').drawImage(original,x0,y0,x1-x0,y1-y0,0,0,crop.width,crop.height);
+    for (const [title, picture] of [['原抠图',crop],['AI 超分 2×',enhanced]]) {
+      const pane = node('div');
+      picture.style.cssText = 'width:min(35vw,360px);height:auto;background:#dfe4dd';
+      pane.append(node('p','',title),picture);
+      preview.append(pane);
+    }
+    const save = node('button','','下载增强 PNG');
+    save.onclick = () => download(href, (asset.label || '角色') + ' - 2x.png');
+    const use = node('button','','另存到素材库');
+    use.onclick = async () => {
+      use.disabled = true;
+      try {
+        if (blob.size > 20*1024*1024) throw Error('增强文件超过导入上限，请先下载 PNG');
+        await api('/api/upload',{name:(asset.label || '角色')+' - 2x.png',image:await readFile(blob),engine:'anime'});
+        await refresh();
+        use.textContent = '已另存，可在素材库选择';
+      } catch (error) { alert(error.message); use.disabled = false; }
+    };
+    const close = node('button','','关闭');
+    close.onclick = () => dialog.close();
+    dialog.onclose = () => { URL.revokeObjectURL(href); dialog.remove(); };
+    dialog.append(node('h2','','角色画质对比'),preview,save,use,close);
+    document.body.append(dialog);
+    dialog.showModal();
+  } catch (error) { notice('增强失败：'+error.message); }
+  finally { button.disabled = false; button.textContent = 'AI 增强 2×'; }
+}
 function render() {
   $('grid').replaceChildren();$('drop').hidden=assets.length>0;
   const done=assets.filter(a=>a.status==='ready').length;
@@ -50,7 +96,7 @@ function render() {
     const actions=node('div','card-actions'), edit=node('button','',a.status==='failed'?'框选重试':'检查 / 修边');
     edit.disabled=['queued','processing'].includes(a.status);edit.onclick=()=>openEditor(a).catch(e=>notice(e.message));actions.append(edit);
     if(!edit.disabled){const retry=node('button','','重新抠图');retry.onclick=async()=>{if(!confirm('使用当前选择的模型重新抠图？会覆盖这个角色的修边结果。'))return;try{await api('/api/retry',{id:a.id,engine:$('model').value});await refresh();}catch(e){notice(e.message);}};actions.append(retry);}
-    if(a.status==='ready'){const save=node('a','button','↓ PNG');save.href=url(a);save.download=(a.label||'角色')+'.png';actions.append(save);}
+    if(a.status==='ready'){const save=node('a','button','↓ PNG');save.href=url(a);save.download=(a.label||'角色')+'.png';actions.append(save);const enhance=node('button','','AI 增强 2×');enhance.onclick=()=>{enhance.textContent='增强中…';previewUpscale(a,enhance);};actions.append(enhance);}
     const idRow=node('div','id-row');idRow.append(input,saveID);body.append(idRow,state,actions);card.append(views,body);$('grid').append(card);
   }
 }
@@ -117,7 +163,7 @@ function drawEditor(){
 }
 function point(e,c=edit){const r=c.getBoundingClientRect();return {x:(e.clientX-r.left)*c.width/r.width,y:(e.clientY-r.top)*c.height/r.height};}
 function brush(p,q){const ctx=mask.getContext('2d');ctx.strokeStyle=tool==='erase'?'black':'white';ctx.fillStyle=ctx.strokeStyle;ctx.lineCap='round';ctx.lineJoin='round';ctx.lineWidth=Number($('brush').value)*edit.width/edit.getBoundingClientRect().width;ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke();ctx.beginPath();ctx.arc(q.x,q.y,ctx.lineWidth/2,0,Math.PI*2);ctx.fill();dirty=true;drawEditor();}
-edit.onpointerdown=e=>{if(editBusy||tool==='inspect')return;edit.setPointerCapture(e.pointerId);const p=point(e);stroke={...p,last:p};if(tool!=='crop'){remember();brush(p,p);}};
+edit.onpointerdown=e=>{if(editBusy||tool==='inspect')return;edit.setPointerCapture(e.pointerId);const p=point(e);if(tool==='isolate'){isolateMask(p);return;}stroke={...p,last:p};if(tool!=='crop'){remember();brush(p,p);}};
 edit.onpointermove=e=>{if(!stroke)return;const p=point(e);if(tool!=='crop')brush(stroke.last,p);stroke.last=p;if(tool==='crop')drawEditor();};
 edit.onpointercancel=()=>{stroke=null;drawEditor();};
 edit.onpointerup=async()=>{
@@ -137,3 +183,59 @@ $('saveMask').onclick=async()=>{if(!current||editBusy)return;editBusy=true;$('sa
 function closeEditor(){if(editBusy)return;if(dirty&&!confirm('放弃尚未保存的修边？'))return;dirty=false;current=null;$('editor').close();}
 $('closeEditor').onclick=closeEditor;$('editor').addEventListener('cancel',e=>{e.preventDefault();closeEditor();});
 
+
+function isolateMask(point){
+ const ctx=mask.getContext('2d'),w=mask.width,h=mask.height,data=ctx.getImageData(0,0,w,h),seed=Math.floor(point.y)*w+Math.floor(point.x);
+ if(seed<0||seed>=w*h||data.data[seed*4]<16){$('editHint').textContent='请点击人物衣服内部的实心区域。';return;}
+ remember();const keep=connectedMask(data.data,w,h,seed);
+ for(let i=0;i<keep.length;i++)if(!keep[i])data.data[i*4]=data.data[i*4+1]=data.data[i*4+2]=0;
+ ctx.putImageData(data,0,0);dirty=true;drawEditor();$('editHint').textContent='已移除与点击区域分离的部分。请检查头发、配饰和鞋子；相连镜片仍需擦除。误删可撤销，确认后保存修边。';
+}
+function connectedMask(rgba,w,h,seed){
+ const keep=new Uint8Array(w*h),queue=new Int32Array(w*h);let head=0,tail=1;queue[0]=seed;keep[seed]=1;
+ while(head<tail){const i=queue[head++],x=i%w,y=Math.floor(i/w);
+  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const nx=x+dx,ny=y+dy;if(nx<0||nx>=w||ny<0||ny>=h)continue;const j=ny*w+nx;if(!keep[j]&&rgba[j*4]>=16){keep[j]=1;queue[tail++]=j;}}
+ }return keep;
+}
+
+function enhancedByOriginal(items) {
+  const originals = new Map(items.map(a => [a.id, a]));
+  const versions = new Map();
+  for (const asset of items) {
+    const original = originals.get(asset.enhanced_from);
+    if (original && asset.status === 'ready' && original.status === 'ready' &&
+        asset.enhanced_version === original.updated) {
+      versions.set(original.id, asset);
+    }
+  }
+  return versions;
+}
+
+$('batchUpscale').onclick = async () => {
+  const button = $('batchUpscale');
+  button.disabled = true;
+  try {
+    const items = await api('/api/assets');
+    const versions = enhancedByOriginal(items);
+    const candidates = items.filter(a => a.status === 'ready' && !a.enhanced_from && !versions.has(a.id));
+    const rows = [];
+    for (const [index, asset] of candidates.entries()) {
+      button.textContent = `增强中 ${index+1}/${candidates.length}`;
+      notice(`正在增强 ${asset.label}，完成后可在合照排版中一键替换。`);
+      try {
+        await api('/api/upscale/save', {id: asset.id});
+        rows.push({name: asset.label, status: '已增强'});
+      } catch (error) {
+        rows.push({name: asset.label, status: '增强失败', reason: error.message});
+      }
+    }
+    await refresh();
+    if (rows.length) importReport(rows, '批量增强结果');
+    notice(rows.length ? '批量增强结束。打开合照排版，点击“一键替换为增强版”。' : '没有需要增强的新素材。');
+  } catch (error) {
+    notice('批量增强失败：'+error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = '批量 AI 增强 2×';
+  }
+};

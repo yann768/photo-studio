@@ -135,10 +135,10 @@ function drawLabels(ctx,w,h){
   if(ctx===px)labelHitBoxes=[];
   if(!project.labels)return;const baseFs=project.labelSize*w/1600;ctx.font=`600 ${baseFs}px "Microsoft YaHei",sans-serif`;ctx.lineJoin='round';ctx.lineWidth=Math.max(1,w/1200);ctx.strokeStyle='#10251ded';ctx.fillStyle=project.labelColor;ctx.textBaseline='middle';
   for(const p of project.people){const a=assetFor(p);if(!a||p.hidden)continue;const text=p.label||a.label,d=dims(p),fs=baseFs*(project.labelFollow?L.clamp(p.h*L.bodySpan(p)/.4,.25,1.5):1);ctx.font=`600 ${fs}px sans-serif`;let x,y;
-    if(project.direction==='vertical'){
+    if(project.direction==='vertical'||project.direction==='auto'){
       const chars=Array.from(text),step=fs*1.17;ctx.textAlign='left';x=L.clamp((p.x+d.w*.9+p.lx)*w,fs,w-fs*1.3);y=L.clamp((p.y+p.h*.18+p.ly)*h,fs,Math.max(fs,h-chars.length*step));
       if(ctx===px)labelHitBoxes.push({uid:p.uid,x:x/w,y:(y-fs*.6)/h,w:Math.max(fs,...chars.map(ch=>ctx.measureText(ch).width))/w,h:Math.max(fs,chars.length*step)/h});
-      for(const ch of chars){if(y>h-fs/2)break;ctx.strokeText(ch,x,y);ctx.fillText(ch,x,y);y+=step;}
+      for(const ch of chars){if(y>h-fs/2)break;if(project.direction==='auto'&&/[A-Za-z]/.test(ch)){ctx.save();ctx.translate(x+fs*.5,y);ctx.rotate(Math.PI/2);ctx.textAlign='center';ctx.strokeText(ch,0,0);ctx.fillText(ch,0,0);ctx.restore();}else{ctx.strokeText(ch,x,y);ctx.fillText(ch,x,y);}y+=step;}
     }else{ctx.textAlign='center';x=(p.x+d.w/2+p.lx)*w;const half=ctx.measureText(text).width/2;x=L.clamp(x,Math.min(half+6,w/2),Math.max(w-half-6,w/2));y=L.clamp((p.y+p.h+p.ly)*h+fs*1.2,fs,h-fs);if(ctx===px)labelHitBoxes.push({uid:p.uid,x:(x-Math.min(half,w*.45))/w,y:(y-fs*.65)/h,w:Math.min(half*2,w*.9)/w,h:fs*1.3/h});ctx.strokeText(text,x,y,w*.9);ctx.fillText(text,x,y,w*.9);}
   }
 }
@@ -225,6 +225,38 @@ document.addEventListener('keydown',e=>{
   if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();const d=(e.shiftKey?10:2)/1600;change(()=>L.moveGroup(editingPeople(),e.key==='ArrowLeft'?-d:e.key==='ArrowRight'?d:0,e.key==='ArrowUp'?-d*project.ratio:e.key==='ArrowDown'?d*project.ratio:0,assetFor,project.ratio));}
   if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();$('removePerson').click();}
 });
+async function sharpenExport(ctx,width,height,strength){
+  if(!strength)return;
+  const stripeHeight=128;
+  const stride=width*4;
+  let previousRow=null;
+  for(let top=0;top<height;top+=stripeHeight){
+    const count=Math.min(stripeHeight,height-top);
+    const start=Math.max(0,top-1),end=Math.min(height,top+count+1);
+    const source=ctx.getImageData(0,start,width,end-start).data;
+    if(previousRow)source.set(previousRow);
+    const offset=(top-start)*stride;
+    previousRow=source.slice(offset+(count-1)*stride,offset+count*stride);
+    const result=ctx.createImageData(width,count);
+    result.data.set(source.subarray(offset,offset+count*stride));
+    for(let y=0;y<count;y++){
+      if(top+y===0||top+y===height-1)continue;
+      for(let x=1;x<width-1;x++){
+        const pixel=(y*width+x)*4,index=pixel+offset;
+        // Leave translucent edges intact to avoid sharpening hidden background colors.
+        if(source[index+3]<250||source[index-1]<250||source[index+7]<250||source[index-stride+3]<250||source[index+stride+3]<250)continue;
+        for(let channel=0;channel<3;channel++){
+          const j=index+channel,value=source[j];
+          const detail=value-(source[j-4]+source[j+4]+source[j-stride]+source[j+stride])/4;
+          result.data[pixel+channel]=value+Math.max(-20,Math.min(20,detail*strength*4));
+        }
+      }
+    }
+    ctx.putImageData(result,0,top);
+    await new Promise(resolve=>setTimeout(resolve,0));
+  }
+}
+
 $('exportPhoto').onclick=async()=>{
   if(exporting)return;exporting=true;$('exportPhoto').disabled=true;
   try{
@@ -235,6 +267,8 @@ $('exportPhoto').onclick=async()=>{
       const p=visible[i],a=assetFor(p);tell(`正在导出 ${i+1}/${visible.length} 个角色…`);
       const im=await image(url(a));drawPerson(ctx,p,im,w,h);im.src='';await new Promise(resolve=>setTimeout(resolve,0));
     }
+    const strength=Number($('exportSharpness').value);
+    if(strength){tell('正在增强导出清晰度…');await sharpenExport(ctx,w,h,strength);}
     drawLabels(ctx,w,h);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw Error('导出失败，请降低尺寸');const u=URL.createObjectURL(blob);download(u,'合照.png');setTimeout(()=>URL.revokeObjectURL(u),15000);tell(`已导出 ${w} × ${h} PNG，包含 ${visible.length} 位角色。`);canvas.width=1;canvas.height=1;
   }catch(e){tell(e.message);}finally{exporting=false;$('exportPhoto').disabled=false;}
 };
@@ -250,7 +284,7 @@ $('recommendCrowd').onclick=()=>change(()=>{
   try{const config={...project,preset:'roomy',people,rows,gap:0,overlap:.55,horizontalOverlap:.12,stagger:.8};const arranged=L.arrange(config,assetFor,'');const score=Math.min(...arranged.map(p=>p.h*L.bodySpan(p)));if(!best||score>best.score)best={rows,score};}catch(_){}
  }
  if(!best)throw Error('当前区域无法容纳这些人物，请增大区域');
- Object.assign(project,{preset:'roomy',rows:best.rows,gap:0,overlap:.55,horizontalOverlap:.12,stagger:.8,rowCustom:'',direction:'horizontal',labelFollow:true,labelSize:14});
+ Object.assign(project,{preset:'roomy',rows:best.rows,gap:0,overlap:.55,horizontalOverlap:.12,stagger:.8,rowCustom:'',direction:'auto',labelFollow:true,labelSize:14});
  tell(`推荐 ${best.rows} 排，横向小字标签。可修改参数后点击“应用自动站位”；本按钮不移动人物。`);
 });
 
@@ -279,3 +313,25 @@ for(const id of ['positionRow','positionCol'])$(id).onkeydown=e=>{if(e.key==='En
 function positionRows(){
  const groups=new Map();for(const p of positionSlots()){const key=Number.isFinite(p.row)?p.row:Math.round((p.y+p.h)*20);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(p);}return [...groups.values()];
 }
+
+$('useEnhanced').onclick = async () => {
+  const button = $('useEnhanced');
+  button.disabled = true;
+  try {
+    await ensureLayout();
+    await refresh();
+    const versions = enhancedByOriginal(await api('/api/assets'));
+    if (exporting) throw Error('请等待导出完成');
+    const targets = project.people.filter(p => !p.locked && versions.has(p.id));
+    if (!targets.length) throw Error('没有可替换的图层。请先批量增强并解锁需要替换的人物。');
+    change(() => {
+      for (const person of targets) person.id = versions.get(person.id).id;
+    });
+    await loadPhotoImages();
+    tell(`已替换 ${targets.length} 个人物图层。可以撤销。`);
+  } catch (error) {
+    tell(error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
